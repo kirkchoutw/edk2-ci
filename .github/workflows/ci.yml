@@ -1,0 +1,261 @@
+# Every day at 08:00 Asia/Taipei (and on demand): fast-forward the fork's
+# master to upstream master, then build every package with every toolchain.
+name: ci
+run-name: "ci ${{ github.event_name }}"
+
+on:
+  schedule:
+    # 00:00 UTC = 08:00 Asia/Taipei. GitHub may start scheduled runs late.
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  FORK: ${{ vars.FORK || 'kirkchoutw/edk2' }}
+  UPSTREAM: ${{ vars.UPSTREAM || 'tianocore/edk2' }}
+  BRANCH: ${{ vars.BRANCH || 'master' }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.sync.outputs.sha }}
+      container: ${{ steps.src.outputs.container }}
+      python: ${{ steps.src.outputs.python }}
+      node: ${{ steps.src.outputs.node }}
+      cspell: ${{ steps.src.outputs.cspell }}
+      linux: ${{ steps.plan.outputs.linux }}
+      windows: ${{ steps.plan.outputs.windows }}
+      macos: ${{ steps.plan.outputs.macos }}
+    steps:
+      # GitHub disables scheduled workflows in a public repo after 60 days
+      # without repo activity. Re-enabling through the API resets that timer
+      # without adding commits.
+      - name: Keepalive
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/ci.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # Fast-forward only: fails if the fork's master has its own commits.
+      - id: sync
+        name: Sync fork with upstream
+        env:
+          GH_TOKEN: ${{ secrets.FORK_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::error::FORK_TOKEN secret is not set"; exit 1; fi
+          gh api -X POST "repos/$FORK/merge-upstream" -f branch="$BRANCH" --jq '"\(.merge_type): \(.message)"'
+          up=$(gh api "repos/$UPSTREAM/commits/$BRANCH" --jq .sha)
+          sha=$(gh api "repos/$FORK/commits/$BRANCH" --jq .sha)
+          echo "$UPSTREAM:$BRANCH = $up"
+          echo "$FORK:$BRANCH = $sha"
+          if [ "$up" != "$sha" ]; then echo "::error::$FORK:$BRANCH is not at upstream after sync"; exit 1; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Building $FORK:$BRANCH at \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK }}
+          ref: ${{ steps.sync.outputs.sha }}
+          path: edk2
+
+      # Take the container image, Python, Node and cspell versions from the
+      # commit under test, so this repo follows upstream CI without edits.
+      - id: src
+        working-directory: edk2
+        run: |
+          d=.azurepipelines/templates/defaults.yml
+          s=.azurepipelines/templates/spell-check-prereq-steps.yml
+          echo "container=$(sed -nE 's/^ *default_linux_container: *"?([^"]+)"?/\1/p' $d)" >> "$GITHUB_OUTPUT"
+          echo "python=$(sed -nE 's/^ *default_python_version: *"?([^"]+)"?/\1/p' $d)" >> "$GITHUB_OUTPUT"
+          echo "node=$(sed -nE "s/^ *version: *'?([^']+)'?/\1/p" $s | head -1)" >> "$GITHUB_OUTPUT"
+          echo "cspell=$(grep -oE 'cspell@[0-9.]+' $s | head -1)" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+      - id: plan
+        run: python3 ci/scripts/plan.py --vs-tag "${{ vars.VS_TAG || 'VS2026' }}"
+
+  linux:
+    needs: sync
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    container: ${{ needs.sync.outputs.container }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.sync.outputs.linux) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK }}
+          ref: ${{ needs.sync.outputs.sha }}
+
+      - name: Python environment
+        run: |
+          git config --global --add safe.directory '*'
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/pip" install -r pip-requirements.txt --upgrade
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.sync.outputs.node }}
+      - run: npm install -g ${{ needs.sync.outputs.cspell }}
+
+      - name: stuart setup / update
+        run: |
+          stuart_setup  -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
+          stuart_update -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
+
+      - name: Build BaseTools
+        run: python BaseTools/Edk2ToolsBuild.py -t ${{ matrix.tc }}
+
+      - name: stuart_ci_build
+        run: stuart_ci_build -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }} ${{ matrix.extra }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.id }}
+          if-no-files-found: ignore
+          path: |
+            Build/*.txt
+            Build/*.md
+            Build/*.xml
+            BaseTools/BaseToolsBuild/BASETOOLS_BUILD*.*
+
+  windows:
+    needs: sync
+    name: ${{ matrix.id }}
+    runs-on: ${{ vars.WINDOWS_RUNNER || 'windows-2025' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.sync.outputs.windows) }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --system core.longpaths true
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK }}
+          ref: ${{ needs.sync.outputs.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ needs.sync.outputs.python }}
+
+      - name: Python environment
+        run: |
+          python -m venv "$env:RUNNER_TEMP\venv"
+          "$env:RUNNER_TEMP\venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Append
+          & "$env:RUNNER_TEMP\venv\Scripts\pip.exe" install -r pip-requirements.txt --upgrade
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.sync.outputs.node }}
+      - run: npm install -g ${{ needs.sync.outputs.cspell }}
+
+      - name: Install code coverage tool
+        if: contains(matrix.extra, 'HostBasedUnitTestRunner')
+        run: |
+          choco install opencppcoverage -y --no-progress
+          "C:\Program Files\OpenCppCoverage" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: stuart setup / update
+        run: |
+          stuart_setup  -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          stuart_update -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
+
+      - name: Build BaseTools
+        run: python BaseTools/Edk2ToolsBuild.py -t ${{ matrix.tc }}
+
+      - name: stuart_ci_build
+        run: stuart_ci_build -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }} ${{ matrix.extra }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.id }}
+          if-no-files-found: ignore
+          path: |
+            Build/*.txt
+            Build/*.md
+            Build/*.xml
+            BaseTools/BaseToolsBuild/BASETOOLS_BUILD*.*
+
+  # Upstream CI never builds XCODE5; this job is the only XCODE5 coverage.
+  macos:
+    needs: sync
+    name: ${{ matrix.id }}
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.sync.outputs.macos) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK }}
+          ref: ${{ needs.sync.outputs.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ needs.sync.outputs.python }}
+
+      - name: Host tools
+        run: |
+          brew install nasm acpica mtoc
+          # tools_def.template hardcodes MTOC_PATH = /usr/local/bin/mtoc
+          sudo mkdir -p /usr/local/bin
+          sudo ln -sf "$(brew --prefix)/bin/mtoc" /usr/local/bin/mtoc
+
+      - name: Python environment
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/pip" install -r pip-requirements.txt --upgrade
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.sync.outputs.node }}
+      - run: npm install -g ${{ needs.sync.outputs.cspell }}
+
+      - name: stuart setup / update
+        run: |
+          stuart_setup  -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
+          stuart_update -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
+
+      # Edk2ToolsBuild.py has no XCODE5 path; build the host tools with make.
+      - name: Build BaseTools
+        run: make -C BaseTools/Source/C -j "$(sysctl -n hw.ncpu)"
+
+      - name: stuart_ci_build
+        run: stuart_ci_build -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }} ${{ matrix.extra }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.id }}
+          if-no-files-found: ignore
+          path: |
+            Build/*.txt
+            Build/*.md
+            Build/*.xml
