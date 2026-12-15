@@ -60,11 +60,11 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Building $FORK:$BRANCH at \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: ci
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ env.FORK }}
           ref: ${{ steps.sync.outputs.sha }}
@@ -97,7 +97,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.sync.outputs.linux) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ env.FORK }}
           ref: ${{ needs.sync.outputs.sha }}
@@ -109,7 +109,7 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/pip" install -r pip-requirements.txt --upgrade
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ needs.sync.outputs.node }}
       - run: npm install -g ${{ needs.sync.outputs.cspell }}
@@ -125,7 +125,7 @@ jobs:
       - name: stuart_ci_build
         run: stuart_ci_build -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }} ${{ matrix.extra }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: logs-${{ matrix.id }}
@@ -151,12 +151,12 @@ jobs:
     steps:
       - run: git config --system core.longpaths true
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ env.FORK }}
           ref: ${{ needs.sync.outputs.sha }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ needs.sync.outputs.python }}
 
@@ -166,7 +166,7 @@ jobs:
           "$env:RUNNER_TEMP\venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Append
           & "$env:RUNNER_TEMP\venv\Scripts\pip.exe" install -r pip-requirements.txt --upgrade
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ needs.sync.outputs.node }}
       - run: npm install -g ${{ needs.sync.outputs.cspell }}
@@ -189,7 +189,7 @@ jobs:
       - name: stuart_ci_build
         run: stuart_ci_build -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }} ${{ matrix.extra }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: logs-${{ matrix.id }}
@@ -211,12 +211,12 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.sync.outputs.macos) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ env.FORK }}
           ref: ${{ needs.sync.outputs.sha }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ needs.sync.outputs.python }}
 
@@ -233,7 +233,7 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/pip" install -r pip-requirements.txt --upgrade
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ needs.sync.outputs.node }}
       - run: npm install -g ${{ needs.sync.outputs.cspell }}
@@ -250,7 +250,7 @@ jobs:
       - name: stuart_ci_build
         run: stuart_ci_build -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }} ${{ matrix.extra }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: logs-${{ matrix.id }}
