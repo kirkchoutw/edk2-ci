@@ -230,6 +230,9 @@ jobs:
           # tools_def.template hardcodes MTOC_PATH = /usr/local/bin/mtoc
           sudo mkdir -p /usr/local/bin
           sudo ln -sf "$(brew --prefix)/bin/mtoc" /usr/local/bin/mtoc
+          # edk2toolext adds the global-nix scope (which puts the BaseTools
+          # wrappers such as `build` on PATH) only on Linux, not on macOS.
+          echo "$GITHUB_WORKSPACE/BaseTools/BinWrappers/PosixLike" >> "$GITHUB_PATH"
 
       - name: Python environment
         run: |
