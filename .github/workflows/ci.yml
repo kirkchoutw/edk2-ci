@@ -223,7 +223,10 @@ jobs:
 
       - name: Host tools
         run: |
-          brew install nasm acpica mtoc
+          # mono: stuart fetches NuGet ext_deps (nasm, iasl) through Mono on
+          # non-Windows hosts, and stuart_ci_build refuses to run unless they
+          # are present. The brew nasm/iasl are the ones actually used.
+          brew install nasm acpica mtoc mono
           # tools_def.template hardcodes MTOC_PATH = /usr/local/bin/mtoc
           sudo mkdir -p /usr/local/bin
           sudo ln -sf "$(brew --prefix)/bin/mtoc" /usr/local/bin/mtoc
@@ -239,15 +242,12 @@ jobs:
           node-version: ${{ needs.sync.outputs.node }}
       - run: npm install -g ${{ needs.sync.outputs.cspell }}
 
-      # The nasm and iasl NuGet ext_deps have no macOS build (and NuGet needs
-      # Mono), so stuart_update always reports them as failed here. The brew
-      # nasm/iasl on PATH are used instead: tools_def finds them through the
-      # empty NASM_PREFIX/IASL_PREFIX.
+      # The nasm and iasl NuGet packages have no macOS binaries; tools_def
+      # falls back to the brew nasm/iasl on PATH (NASM_PREFIX/IASL_PREFIX unset).
       - name: stuart setup / update
         run: |
           stuart_setup  -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
-          stuart_update -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }} \
-            || echo "::warning::stuart_update failed (expected on macOS: NuGet ext_deps); using brew nasm/iasl"
+          stuart_update -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
           nasm -v
           iasl -v | head -3
 
