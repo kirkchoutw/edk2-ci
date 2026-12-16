@@ -75,12 +75,13 @@ jobs:
       - id: src
         working-directory: edk2
         run: |
-          d=.azurepipelines/templates/defaults.yml
-          s=.azurepipelines/templates/spell-check-prereq-steps.yml
-          echo "container=$(sed -nE 's/^ *default_linux_container: *"?([^"]+)"?/\1/p' $d)" >> "$GITHUB_OUTPUT"
-          echo "python=$(sed -nE 's/^ *default_python_version: *"?([^"]+)"?/\1/p' $d)" >> "$GITHUB_OUTPUT"
-          echo "node=$(sed -nE "s/^ *version: *'?([^']+)'?/\1/p" $s | head -1)" >> "$GITHUB_OUTPUT"
-          echo "cspell=$(grep -oE 'cspell@[0-9.]+' $s | head -1)" >> "$GITHUB_OUTPUT"
+          # The edk2 files use CRLF line endings; drop the CR before parsing.
+          d=$(tr -d '\r' < .azurepipelines/templates/defaults.yml)
+          s=$(tr -d '\r' < .azurepipelines/templates/spell-check-prereq-steps.yml)
+          echo "container=$(sed -nE 's/^ *default_linux_container: *"?([^"]+)"?/\1/p' <<< "$d")" >> "$GITHUB_OUTPUT"
+          echo "python=$(sed -nE 's/^ *default_python_version: *"?([^"]+)"?/\1/p' <<< "$d")" >> "$GITHUB_OUTPUT"
+          echo "node=$(sed -nE "s/^ *version: *'?([^']+)'?/\1/p" <<< "$s" | head -1)" >> "$GITHUB_OUTPUT"
+          echo "cspell=$(grep -oE 'cspell@[0-9.]+' <<< "$s" | head -1)" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
       - id: plan
@@ -238,10 +239,17 @@ jobs:
           node-version: ${{ needs.sync.outputs.node }}
       - run: npm install -g ${{ needs.sync.outputs.cspell }}
 
+      # The nasm and iasl NuGet ext_deps have no macOS build (and NuGet needs
+      # Mono), so stuart_update always reports them as failed here. The brew
+      # nasm/iasl on PATH are used instead: tools_def finds them through the
+      # empty NASM_PREFIX/IASL_PREFIX.
       - name: stuart setup / update
         run: |
           stuart_setup  -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
-          stuart_update -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }}
+          stuart_update -c .pytool/CISettings.py -p ${{ matrix.pkgs }} -t ${{ matrix.targets }} -a ${{ matrix.archs }} TOOL_CHAIN_TAG=${{ matrix.tc }} \
+            || echo "::warning::stuart_update failed (expected on macOS: NuGet ext_deps); using brew nasm/iasl"
+          nasm -v
+          iasl -v | head -3
 
       # Edk2ToolsBuild.py has no XCODE5 path; build the host tools with make.
       - name: Build BaseTools
